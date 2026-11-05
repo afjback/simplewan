@@ -7,11 +7,11 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=simplewan
-PKG_VERSION:=0.2.1
+PKG_VERSION:=0.2.2
 PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/filippo-claude/simplewan.git
+PKG_SOURCE_URL:=https://github.com/filippo-agent/simplewan.git
 # CI overrides PKG_SOURCE_VERSION with the built commit/tag.
 PKG_SOURCE_VERSION:=v$(PKG_VERSION)
 PKG_MIRROR_HASH:=skip
@@ -36,7 +36,7 @@ define Package/simplewan
   CATEGORY:=Network
   SUBMENU:=Routing and Redirection
   TITLE:=Minimal two-WAN failover daemon
-  URL:=https://github.com/filippo-claude/simplewan
+  URL:=https://github.com/filippo-agent/simplewan
   DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +kmod-nf-conntrack-netlink
 endef
 

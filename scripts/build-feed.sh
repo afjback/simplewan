@@ -1,12 +1,21 @@
 #!/bin/sh
 #
 # Build the simplewan + luci-app-simplewan packages with an OpenWrt SDK and
-# assemble a single opkg feed directory.
+# assemble a single feed directory.
 #
 # Usage:
 #   scripts/build-feed.sh /path/to/openwrt-sdk [output-dir]
 #
-# Then sign the index (see README) and publish the output dir.
+# The package format follows the SDK: OpenWrt 25.12 and later build apk
+# packages, earlier releases build opkg (ipk) packages.
+#
+#   apk:  if APK_SIGN_KEY points at an ECDSA P-256 private key (PEM), the
+#         packages.adb index is signed with it. Otherwise it is left unsigned.
+#   opkg: the Packages index is left unsigned; sign it afterwards with usign
+#         (the script prints the command).
+#
+# Set SIMPLEWAN_SOURCE_DIR to build the daemon from a local checkout (for
+# example, this repository) instead of fetching PKG_SOURCE_VERSION from git.
 #
 set -eu
 
@@ -16,6 +25,7 @@ OUT="${2:-$REPO_ROOT/public}"
 
 SHA="$(cd "$REPO_ROOT" && git rev-parse HEAD)"
 
+rm -rf "$SDK/package/simplewan" "$SDK/package/luci-app-simplewan"
 cp -r "$REPO_ROOT/openwrt/simplewan" "$SDK/package/simplewan"
 cp -r "$REPO_ROOT/luci-app-simplewan" "$SDK/package/luci-app-simplewan"
 
@@ -25,23 +35,57 @@ cd "$SDK"
 
 # Build the exact committed revision.
 sed -i.bak "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$SHA/" package/simplewan/Makefile
+rm -f package/simplewan/Makefile.bak
 
 make defconfig
-make package/simplewan/compile V=s
+make package/simplewan/compile ${SIMPLEWAN_SOURCE_DIR:+USE_SOURCE_DIR="$SIMPLEWAN_SOURCE_DIR"} V=s
 make package/luci-app-simplewan/compile V=s
 
+if grep -q '^CONFIG_USE_APK=y' .config; then
+	FORMAT=apk
+else
+	FORMAT=ipk
+fi
+
 mkdir -p "$OUT"
-rm -f "$OUT"/*.ipk
+rm -f "$OUT"/*.apk "$OUT"/*.ipk "$OUT"/packages.adb "$OUT"/Packages "$OUT"/Packages.gz "$OUT"/Packages.sig
+# Publish only our packages; dependencies come from the official feeds.
+# apk names packages <name>-<version>.apk, opkg <name>_<version>_<arch>.ipk.
 for p in simplewan luci-app-simplewan; do
-	find bin/packages -name "${p}_*.ipk" -exec cp {} "$OUT/" \;
+	if [ "$FORMAT" = apk ]; then
+		find bin/packages -name "${p}-[0-9]*.apk" -exec cp {} "$OUT/" \;
+	else
+		find bin/packages -name "${p}_*.ipk" -exec cp {} "$OUT/" \;
+	fi
 done
 
-# ipkg-make-index.sh hashes packages via $MKHASH (normally exported by make).
-export MKHASH="$SDK/staging_dir/host/bin/mkhash"
-( cd "$OUT" && "$SDK/scripts/ipkg-make-index.sh" . > Packages && gzip -fk Packages )
+n="$(find "$OUT" -maxdepth 1 -name "*.$FORMAT" | wc -l)"
+if [ "$n" -ne 2 ]; then
+	echo "expected 2 .$FORMAT packages in $OUT, found $n" >&2
+	exit 1
+fi
+
+if [ "$FORMAT" = apk ]; then
+	( cd "$OUT" && "$SDK/staging_dir/host/bin/apk" mkndx \
+		--allow-untrusted \
+		${APK_SIGN_KEY:+--sign "$APK_SIGN_KEY"} \
+		--output packages.adb \
+		*.apk )
+else
+	# ipkg-make-index.sh hashes packages via $MKHASH (normally exported by make).
+	export MKHASH="$SDK/staging_dir/host/bin/mkhash"
+	( cd "$OUT" && "$SDK/scripts/ipkg-make-index.sh" . > Packages && gzip -fk Packages )
+fi
 
 echo
-echo "Feed assembled in: $OUT"
-echo "Sign it with:"
-echo "  usign -S -m \"$OUT/Packages\" -s <path-to-secret> -x \"$OUT/Packages.sig\""
-echo "and copy feed/simplewan-feed.pub alongside the packages."
+echo "$FORMAT feed assembled in: $OUT"
+if [ "$FORMAT" = apk ]; then
+	if [ -n "${APK_SIGN_KEY:-}" ]; then
+		echo "packages.adb is signed with $APK_SIGN_KEY."
+	else
+		echo "packages.adb is unsigned; set APK_SIGN_KEY to sign it."
+	fi
+else
+	echo "Sign it with:"
+	echo "  usign -S -m \"$OUT/Packages\" -s <path-to-secret> -x \"$OUT/Packages.sig\""
+fi

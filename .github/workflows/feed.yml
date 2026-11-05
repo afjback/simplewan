@@ -1,34 +1,32 @@
-# Builds the packages with the OpenWrt SDK, assembles a signed opkg feed, and
-# publishes it to GitHub Pages.
+# Builds the packages with the OpenWrt SDK for each supported release series,
+# assembles a signed feed per series, and publishes them to GitHub Pages:
 #
-# NOTE: this workflow has not yet been run end-to-end. The SDK toolchain
-# filename and a few paths may need adjusting for your exact OpenWrt release.
-# `scripts/build-feed.sh` does the same steps locally if you want to debug the
-# build outside CI.
+#   /24.10/  opkg feed (Packages, signed with usign)
+#   /25.12/  apk feed (packages.adb, signed with an ECDSA P-256 key)
 #
-# Requires a repository secret USIGN_SECRET containing the usign secret key
-# whose public half is feed/simplewan-feed.pub.
+# Requires two repository secrets:
+#   USIGN_SECRET  usign secret key whose public half is feed/simplewan-feed.pub
+#   APK_SIGN_KEY  ECDSA P-256 private key (PEM) whose public half is
+#                 feed/simplewan-apk.pem
 name: feed
 
 on:
   push:
     tags: [ 'v*' ]
   workflow_dispatch:
-    inputs:
-      openwrt_version:
-        description: OpenWrt release to build the SDK against
-        default: '24.10.0'
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt_version: [ '24.10.8', '25.12.6' ]
     env:
-      OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '24.10.0' }}
+      OPENWRT_VERSION: ${{ matrix.openwrt_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +34,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk \
-            git gettext libssl-dev xsltproc wget unzip python3 zstd file rsync
+            git gettext libssl-dev xsltproc wget unzip python3 python3-setuptools \
+            zstd file rsync swig
 
       - name: Download and extract the OpenWrt SDK
         run: |
@@ -44,62 +43,84 @@ jobs:
           BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/mvebu/cortexa9"
           SDK="$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.(xz|zst)' | head -n1)"
           wget -q "$BASE/$SDK"
+          curl -fsSL "$BASE/sha256sums" | grep -F "*$SDK" | sha256sum -c -
           case "$SDK" in
             *.zst) tar --use-compress-program=unzstd -xf "$SDK" ;;
             *)     tar xf "$SDK" ;;
           esac
           echo "SDK_DIR=$PWD/$(echo "$SDK" | sed -E 's/\.tar\.(xz|zst)$//')" >> "$GITHUB_ENV"
+          echo "SERIES=${OPENWRT_VERSION%.*}" >> "$GITHUB_ENV"
 
-      - name: Build packages
+      - name: Build packages and assemble the feed
         run: |
-          set -eux
-          cp -r "$GITHUB_WORKSPACE/openwrt/simplewan" "$SDK_DIR/package/simplewan"
-          cp -r "$GITHUB_WORKSPACE/luci-app-simplewan" "$SDK_DIR/package/luci-app-simplewan"
-          cd "$SDK_DIR"
-          ./scripts/feeds update -a
-          ./scripts/feeds install golang luci-base
-          sed -i "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=${GITHUB_SHA}/" package/simplewan/Makefile
-          make defconfig
-          make package/simplewan/compile V=s
-          make package/luci-app-simplewan/compile V=s
+          set -eu
+          umask 077
+          if [ -n "${APK_SIGN_KEY}" ]; then
+            printf '%s\n' "${APK_SIGN_KEY}" > /tmp/apk-sign.pem
+            export APK_SIGN_KEY=/tmp/apk-sign.pem
+          fi
+          scripts/build-feed.sh "$SDK_DIR" "$GITHUB_WORKSPACE/public/$SERIES"
+          rm -f /tmp/apk-sign.pem
+        env:
+          APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
 
-      - name: Assemble feed
+      - name: Sign opkg index
+        if: hashFiles(format('public/{0}/Packages', env.SERIES)) != ''
         run: |
-          set -eux
-          OUT="$GITHUB_WORKSPACE/public"
-          mkdir -p "$OUT"
-          # Publish only our packages; dependencies come from the official feeds.
-          for p in simplewan luci-app-simplewan; do
-            find "$SDK_DIR/bin/packages" -name "${p}_*.ipk" -exec cp {} "$OUT/" \;
-          done
-          # ipkg-make-index.sh hashes packages via $MKHASH (set by make, not here).
-          export MKHASH="$SDK_DIR/staging_dir/host/bin/mkhash"
-          ( cd "$OUT" && "$SDK_DIR/scripts/ipkg-make-index.sh" . > Packages && gzip -fk Packages )
-          cp "$GITHUB_WORKSPACE/feed/simplewan-feed.pub" "$OUT/"
-
-      - name: Sign index
-        run: |
-          set -eux
-          git clone --depth 1 https://git.openwrt.org/project/usign.git /tmp/usign
-          cc -o /tmp/usign/usign /tmp/usign/main.c /tmp/usign/edsign.c /tmp/usign/ed25519.c \
-            /tmp/usign/f25519.c /tmp/usign/fprime.c /tmp/usign/sha512.c /tmp/usign/base64.c
+          set -eu
+          umask 077
           printf '%s' "${USIGN_SECRET}" > /tmp/feed.sec
-          /tmp/usign/usign -S -m "$GITHUB_WORKSPACE/public/Packages" -s /tmp/feed.sec \
-            -x "$GITHUB_WORKSPACE/public/Packages.sig"
+          "$SDK_DIR/staging_dir/host/bin/usign" -S -m "public/$SERIES/Packages" \
+            -s /tmp/feed.sec -x "public/$SERIES/Packages.sig"
           rm -f /tmp/feed.sec
         env:
           USIGN_SECRET: ${{ secrets.USIGN_SECRET }}
+
+      - name: Check apk index signature
+        if: hashFiles(format('public/{0}/packages.adb', env.SERIES)) != ''
+        run: |
+          set -eux
+          mkdir -p /tmp/apk-keys
+          cp feed/simplewan-apk.pem /tmp/apk-keys/
+          "$SDK_DIR/staging_dir/host/bin/apk" --keys-dir /tmp/apk-keys \
+            adbdump "public/$SERIES/packages.adb" > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feed-${{ env.SERIES }}
+          path: public/${{ env.SERIES }}
+          if-no-files-found: error
+
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: feed-*
+          path: artifacts
+
+      - name: Assemble site
+        run: |
+          set -eux
+          mkdir -p public
+          for d in artifacts/feed-*; do
+            cp -r "$d" "public/${d#artifacts/feed-}"
+          done
+          cp feed/simplewan-feed.pub feed/simplewan-apk.pem public/
+          ls -lR public
 
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
       - id: deploy
         uses: actions/deploy-pages@v4

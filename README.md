@@ -101,24 +101,58 @@ page reads `/var/run/simplewan/status.json` through a small ucode rpcd backend.
 
 The daemon is a static Go binary. Build the packages with an OpenWrt SDK for
 your target (Turris Omnia = `mvebu/cortexa9`, package arch
-`arm_cortex-a9_vfpv3`):
+`arm_cortex-a9_vfpv3-d16`):
 
 ```
 scripts/build-feed.sh /path/to/openwrt-sdk
 ```
 
-The GitHub Actions workflow (`.github/workflows/feed.yml`) does the same and
-publishes a **signed opkg feed** to GitHub Pages on each `v*` tag.
+The package format follows the SDK: OpenWrt 25.12 and later use **apk**,
+24.10 and earlier use **opkg**.
+
+The GitHub Actions workflow (`.github/workflows/feed.yml`) does the same for
+each supported release series and publishes a **signed feed** per series to
+GitHub Pages on each `v*` tag:
+
+| OpenWrt | Package manager | Feed |
+|---------|-----------------|------|
+| 25.12   | apk             | `https://filippo-agent.github.io/simplewan/25.12/packages.adb` |
+| 24.10   | opkg            | `https://filippo-agent.github.io/simplewan/24.10` |
 
 ### Signing
 
-The feed index is signed with `usign`. The **public** key is committed at
-[`feed/simplewan-feed.pub`](feed/simplewan-feed.pub) (fingerprint
-`913328a568e78b46`). The **secret** key lives only in the `USIGN_SECRET`
-repository Actions secret — never in the repo or the published site. Whoever
-holds that secret can publish packages the router will trust automatically.
+Each feed index is signed, with a different key per package manager. The
+**public** keys are committed in [`feed/`](feed/) and also published at the
+root of the site:
 
-### Installing from the feed
+- apk: [`feed/simplewan-apk.pem`](feed/simplewan-apk.pem), an ECDSA P-256
+  key. The secret key lives only in the `APK_SIGN_KEY` repository Actions
+  secret.
+- opkg: [`feed/simplewan-feed.pub`](feed/simplewan-feed.pub), a usign key
+  (fingerprint `913328a568e78b46`). The secret key lives only in the
+  `USIGN_SECRET` repository Actions secret.
+
+Neither secret is ever in the repo or the published site. Whoever holds them
+can publish packages the router will trust automatically.
+
+### Installing from the feed (OpenWrt 25.12, apk)
+
+```
+# trust the feed's signing key
+wget -O /etc/apk/keys/simplewan-apk.pem \
+	https://filippo-agent.github.io/simplewan/simplewan-apk.pem
+
+# add the feed
+echo 'https://filippo-agent.github.io/simplewan/25.12/packages.adb' \
+	>> /etc/apk/repositories.d/customfeeds.list
+
+apk update
+apk add simplewan luci-app-simplewan
+```
+
+Compare the downloaded key against the one committed in this repository.
+
+### Installing from the feed (OpenWrt 24.10, opkg)
 
 ```
 # trust the feed's signing key
@@ -126,7 +160,7 @@ echo 'RWSRMyilaOeLRofZWUzeLc9CEK8XGijN6sv5UJ32hIlNX021r7nLPJ7I' \
 	> /etc/opkg/keys/913328a568e78b46
 
 # add the feed
-echo 'src/gz simplewan https://filippo-claude.github.io/simplewan' \
+echo 'src/gz simplewan https://filippo-agent.github.io/simplewan/24.10' \
 	>> /etc/opkg/customfeeds.conf
 
 opkg update
@@ -135,28 +169,50 @@ opkg install simplewan luci-app-simplewan
 
 ### Installing one-off (without adding the feed)
 
-Download the `.ipk`s and install them directly. No signing key is needed —
-opkg only verifies *feed indexes*, not individual packages installed by path.
-`opkg update` first so dependencies (`ca-bundle`, `kmod-nf-conntrack-netlink`,
-`luci-base`) resolve from the official feeds:
+Download the packages and install them directly. Update the package lists
+first so dependencies (`ca-bundle`, `kmod-nf-conntrack-netlink`, `luci-base`)
+resolve from the official feeds. The exact filenames track the version; the
+current ones are listed in each feed's index.
+
+On 25.12, apk verifies individual packages against the trusted keys, and
+packages installed by path are not covered by the feed's signed index, so they
+need `--allow-untrusted`:
+
+```
+cd /tmp
+apk update
+wget https://filippo-agent.github.io/simplewan/25.12/simplewan-0.2.2-r1.apk
+wget https://filippo-agent.github.io/simplewan/25.12/luci-app-simplewan-0.2.2-r1.apk
+apk add --allow-untrusted ./simplewan-0.2.2-r1.apk ./luci-app-simplewan-0.2.2-r1.apk
+```
+
+On 24.10, opkg only verifies *feed indexes*, not individual packages
+installed by path:
 
 ```
 cd /tmp
 opkg update
-wget https://filippo-claude.github.io/simplewan/simplewan_0.2.1-r1_arm_cortex-a9_vfpv3-d16.ipk
-wget https://filippo-claude.github.io/simplewan/luci-app-simplewan_0.2.1-r1_all.ipk
-opkg install ./simplewan_0.2.1-r1_arm_cortex-a9_vfpv3-d16.ipk ./luci-app-simplewan_0.2.1-r1_all.ipk
+wget https://filippo-agent.github.io/simplewan/24.10/simplewan_0.2.2-r1_arm_cortex-a9_vfpv3-d16.ipk
+wget https://filippo-agent.github.io/simplewan/24.10/luci-app-simplewan_0.2.2-r1_all.ipk
+opkg install ./simplewan_0.2.2-r1_arm_cortex-a9_vfpv3-d16.ipk ./luci-app-simplewan_0.2.2-r1_all.ipk
 ```
-
-(The exact filenames track the version; the current ones are listed in the
-feed's `Packages` file at the URL above.)
 
 ### Surviving firmware upgrades
 
 `/etc/config/simplewan` is a conffile, so sysupgrade preserves your settings.
-The package itself is **not** automatically reinstalled by a plain sysupgrade —
-just run `opkg install simplewan luci-app-simplewan` again after upgrading (or
-bake it into a custom image).
+The packages themselves are **not** reinstalled by a sysupgrade, and the
+official ImageBuilder/ASU servers cannot include them in an image. With
+`owut`, leave them out of the build explicitly:
+
+```
+owut upgrade -r simplewan,luci-app-simplewan
+```
+
+and reinstall them from the feed for the new release afterwards. When
+upgrading from 24.10 to 25.12, the package manager changes from opkg to apk,
+so set up the 25.12 apk feed (or install the `.apk`s one-off) after the
+upgrade. Until then routing follows the netifd metrics, so the primary WAN
+stays preferred but there is no failover.
 
 ## Status
 
