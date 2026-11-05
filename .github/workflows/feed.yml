@@ -54,9 +54,10 @@ jobs:
       - name: Build packages and assemble the feed
         run: |
           set -eu
-          umask 077
           if [ -n "${APK_SIGN_KEY}" ]; then
-            printf '%s\n' "${APK_SIGN_KEY}" > /tmp/apk-sign.pem
+            # Only the key file gets a restrictive umask: the SDK refuses to
+            # build unless the umask is 022.
+            ( umask 077; printf '%s\n' "${APK_SIGN_KEY}" > /tmp/apk-sign.pem )
             export APK_SIGN_KEY=/tmp/apk-sign.pem
           fi
           scripts/build-feed.sh "$SDK_DIR" "$GITHUB_WORKSPACE/public/$SERIES"
@@ -68,22 +69,22 @@ jobs:
         if: hashFiles(format('public/{0}/Packages', env.SERIES)) != ''
         run: |
           set -eu
-          umask 077
-          printf '%s' "${USIGN_SECRET}" > /tmp/feed.sec
+          ( umask 077; printf '%s' "${USIGN_SECRET}" > /tmp/feed.sec )
           "$SDK_DIR/staging_dir/host/bin/usign" -S -m "public/$SERIES/Packages" \
             -s /tmp/feed.sec -x "public/$SERIES/Packages.sig"
           rm -f /tmp/feed.sec
         env:
           USIGN_SECRET: ${{ secrets.USIGN_SECRET }}
 
-      - name: Check apk index signature
+      - name: Verify apk index signature
         if: hashFiles(format('public/{0}/packages.adb', env.SERIES)) != ''
         run: |
           set -eux
+          # --keys-dir must be absolute: apk resolves it relative to --root.
           mkdir -p /tmp/apk-keys
           cp feed/simplewan-apk.pem /tmp/apk-keys/
           "$SDK_DIR/staging_dir/host/bin/apk" --keys-dir /tmp/apk-keys \
-            adbdump "public/$SERIES/packages.adb" > /dev/null
+            verify "public/$SERIES/packages.adb"
 
       - uses: actions/upload-artifact@v4
         with:
