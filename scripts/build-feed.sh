@@ -46,8 +46,15 @@ sed -i.bak "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$SHA/" package/simplew
 rm -f package/simplewan/Makefile.bak
 
 make defconfig
-make package/simplewan/compile ${SIMPLEWAN_SOURCE_DIR:+USE_SOURCE_DIR="$SIMPLEWAN_SOURCE_DIR"} V=s
-make package/luci-app-simplewan/compile V=s
+# The SDK treats runtime dependencies (the kernel modules, luci-base and its
+# whole C dependency tree) as build dependencies, and would compile and
+# package all of them. Neither package links against anything, and the feed
+# publishes only our two packages, so skip them with NO_DEPS=1. The one thing
+# needed is luci-base/host, which provides the jsmin and po2lmo tools used by
+# luci.mk (without jsmin, the JavaScript would silently ship unminified).
+make package/simplewan/compile NO_DEPS=1 ${SIMPLEWAN_SOURCE_DIR:+USE_SOURCE_DIR="$SIMPLEWAN_SOURCE_DIR"} V=s
+make package/feeds/luci/luci-base/host/compile V=s
+make package/luci-app-simplewan/compile NO_DEPS=1 V=s
 
 if grep -q '^CONFIG_USE_APK=y' .config; then
 	FORMAT=apk
