@@ -1,6 +1,6 @@
 module github.com/filippo-claude/simplewan
 
-go 1.22
+go 1.27.3
 
 require (
 	github.com/vishvananda/netlink v1.3.1

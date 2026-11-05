@@ -99,8 +99,10 @@ page reads `/var/run/simplewan/status.json` through a small ucode rpcd backend.
 
 ## Building and the feed
 
-The daemon is a static Go binary. Build the packages with an OpenWrt SDK for
-your target (Turris Omnia = `mvebu/cortexa9`, package arch
+The daemon is a static Go binary, cross-compiled with the `go` command on your
+`PATH` (see the `go` directive in `go.mod` for the required version) rather
+than the OpenWrt packages feed's Go toolchain. Build the packages with an
+OpenWrt SDK for your target (Turris Omnia = `mvebu/cortexa9`, package arch
 `arm_cortex-a9_vfpv3-d16`):
 
 ```

@@ -20,16 +20,31 @@ PKG_MAINTAINER:=Filippo's Claude Agent <claude@filippo.io>
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 
-PKG_BUILD_DEPENDS:=golang/host
 PKG_BUILD_PARALLEL:=1
-PKG_BUILD_FLAGS:=no-mips16
-
-GO_PKG:=github.com/filippo-claude/simplewan
-GO_PKG_BUILD_PKG:=github.com/filippo-claude/simplewan/cmd/simplewand
-GO_PKG_LDFLAGS_X:=main.version=$(PKG_VERSION)-r$(PKG_RELEASE)
 
 include $(INCLUDE_DIR)/package.mk
-include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
+
+# simplewand is pure Go (no cgo), so it is cross-compiled with the build
+# host's Go toolchain rather than the packages feed's golang/host, which
+# bootstraps Go from source. go.mod sets the required Go version.
+# golang-values.mk only derives the GOARCH/GOARM/... values for the target.
+include $(TOPDIR)/feeds/packages/lang/golang/golang-values.mk
+
+GO_BUILD_ENV:= \
+	CGO_ENABLED=0 \
+	GOOS=$(GO_OS) \
+	GOARCH=$(GO_ARCH) \
+	$(if $(GO_386),GO386=$(GO_386)) \
+	$(if $(GO_AMD64),GOAMD64=$(GO_AMD64)) \
+	$(if $(GO_ARM),GOARM=$(GO_ARM)) \
+	$(if $(GO_ARM64),GOARM64=$(GO_ARM64)) \
+	$(if $(GO_MIPS),GOMIPS=$(GO_MIPS)) \
+	$(if $(GO_MIPS64),GOMIPS64=$(GO_MIPS64)) \
+	$(if $(GO_PPC64),GOPPC64=$(GO_PPC64))
+
+# The binary is stripped by the Go linker (-s -w); OpenWrt's sstrip would
+# corrupt it.
+RSTRIP:=:
 
 define Package/simplewan
   SECTION:=net
@@ -52,8 +67,15 @@ define Package/simplewan/conffiles
 /etc/config/simplewan
 endef
 
+define Build/Compile
+	cd $(PKG_BUILD_DIR) && $(GO_BUILD_ENV) go build -trimpath -buildvcs=false \
+		-ldflags "-s -w -X main.version=$(PKG_VERSION)-r$(PKG_RELEASE)" \
+		-o $(PKG_BUILD_DIR)/bin/simplewand ./cmd/simplewand
+endef
+
 define Package/simplewan/install
-	$(call GoPackage/Package/Install/Bin,$(1))
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/simplewand $(1)/usr/bin/simplewand
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/simplewan $(1)/etc/config/simplewan
@@ -62,5 +84,4 @@ define Package/simplewan/install
 	$(INSTALL_BIN) ./files/etc/init.d/simplewan $(1)/etc/init.d/simplewan
 endef
 
-$(eval $(call GoPackage/Default))
 $(eval $(call BuildPackage,simplewan))

@@ -16,8 +16,16 @@
 #
 # Set SIMPLEWAN_SOURCE_DIR to build the daemon from a local checkout (for
 # example, this repository) instead of fetching PKG_SOURCE_VERSION from git.
+# The SDK then builds inside that directory, leaving its build state there
+# (clean it up with git clean -fd).
+#
+# The daemon is cross-compiled with the go command on PATH, which must
+# satisfy the go directive in go.mod (with GOTOOLCHAIN=auto, the default, an
+# older go downloads the required toolchain).
 #
 set -eu
+
+command -v go >/dev/null || { echo "build-feed.sh: go not found on PATH" >&2; exit 1; }
 
 SDK="${1:?usage: build-feed.sh /path/to/openwrt-sdk [output-dir]}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,7 +39,7 @@ cp -r "$REPO_ROOT/luci-app-simplewan" "$SDK/package/luci-app-simplewan"
 
 cd "$SDK"
 ./scripts/feeds update -a
-./scripts/feeds install golang luci-base
+./scripts/feeds install luci-base
 
 # Build the exact committed revision.
 sed -i.bak "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=$SHA/" package/simplewan/Makefile
