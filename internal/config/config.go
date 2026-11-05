@@ -8,6 +8,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -190,6 +191,11 @@ func fromSections(secs []section) (*Config, error) {
 	}
 	if c.Primary == c.Backup {
 		return nil, fmt.Errorf("'primary' and 'backup' must differ (both %q)", c.Primary)
+	}
+	// Reject anything but a bare IPv4 address up front: the pinger cannot use
+	// it, and every probe would fail, silently keeping both WANs offline.
+	if a, err := netip.ParseAddr(c.PingTarget); err != nil || !a.Is4() {
+		return nil, fmt.Errorf("'ping_target' must be a single IPv4 address, got %q", c.PingTarget)
 	}
 	return c, nil
 }

@@ -65,3 +65,25 @@ config globals 'globals'
 		t.Fatal("expected error when primary == backup")
 	}
 }
+
+func TestPingTargetMustBeIPv4Address(t *testing.T) {
+	for _, target := range []string{"1.1.1.1/32", "one.one.one.one", "2606:4700:4700::1111", "::ffff:1.1.1.1", "1.1.1"} {
+		secs, _ := parse(bufio.NewScanner(strings.NewReader(`
+config globals 'globals'
+	option primary 'wan'
+	option backup 'wan2'
+	option ping_target '` + target + `'
+`)))
+		if _, err := fromSections(secs); err == nil {
+			t.Errorf("ping_target %q: expected error", target)
+		}
+	}
+	secs, _ := parse(bufio.NewScanner(strings.NewReader(`
+config globals 'globals'
+	option primary 'wan'
+	option backup 'wan2'
+`)))
+	if c, err := fromSections(secs); err != nil || c.PingTarget != "1.1.1.1" {
+		t.Errorf("default ping_target: got %+v, %v", c, err)
+	}
+}

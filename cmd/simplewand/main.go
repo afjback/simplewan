@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -51,6 +52,7 @@ type wan struct {
 	resolveErr bool
 	linkErr    bool
 	noRoute    bool
+	pingErr    string // last non-timeout probe error
 }
 
 type controller struct {
@@ -143,11 +145,11 @@ func (c *controller) enforce() {
 	c.enforceLocked()
 }
 
-// probe pings the WAN. It returns false without recording a sample when the
-// device is absent or has no default route (the WAN is hard-down); the caller
-// then marks it down so a clean window greets it when it returns. Each
+// prepare resolves the WAN's device and returns the device to probe, or "" if
+// the WAN is hard-down (the device is absent or has no default route); the
+// caller then marks it down so a clean window greets it when it returns. Each
 // transition is logged once, so a WAN stuck offline is diagnosable from logread.
-func (c *controller) probe(w *wan) (sampled, ok bool) {
+func (c *controller) prepare(w *wan) string {
 	if w.device == "" {
 		d, err := route.ResolveDevice(w.name)
 		if err != nil {
@@ -155,7 +157,7 @@ func (c *controller) probe(w *wan) (sampled, ok bool) {
 				log.Printf("interface %s: cannot resolve its L3 device (is it up?): %v", w.name, err)
 				w.resolveErr = true
 			}
-			return false, false
+			return ""
 		}
 		w.resolveErr = false
 		if w.lastDevice != d {
@@ -171,7 +173,7 @@ func (c *controller) probe(w *wan) (sampled, ok bool) {
 			w.linkErr = true
 		}
 		w.device = "" // re-resolve next tick in case it changed
-		return false, false
+		return ""
 	}
 	w.linkErr = false
 	if !route.HasDefault(idx) {
@@ -180,30 +182,98 @@ func (c *controller) probe(w *wan) (sampled, ok bool) {
 			w.noRoute = true
 		}
 		w.device = "" // re-resolve next tick in case it changed
-		return false, false
+		return ""
 	}
 	w.noRoute = false
-	rtt, err := c.pinger.Once(w.device, c.cfg.PingTarget, c.seq, pingTimeout)
-	if err == nil {
-		w.rttms = rtt.Milliseconds()
+	return w.device
+}
+
+// kernelPreferredLocked returns the WAN whose IPv4 default route the kernel
+// currently prefers (the lowest metric), or "" if no WAN has one.
+func (c *controller) kernelPreferredLocked() string {
+	best, bestMetric := "", 0
+	for _, w := range c.wans {
+		if w.device == "" {
+			continue
+		}
+		idx, err := route.LinkIndex(w.device)
+		if err != nil {
+			continue
+		}
+		if m, ok := route.DefaultMetric(idx); ok && (best == "" || m < bestMetric) {
+			best, bestMetric = w.name, m
+		}
 	}
-	return true, err == nil
+	return best
+}
+
+type pingResult struct {
+	rtt time.Duration
+	err error
 }
 
 func (c *controller) tick(ctx context.Context) {
+	// Pick the devices to probe under the lock, giving each probe its own
+	// sequence number so a stray reply can never be matched to the wrong WAN.
+	c.mu.Lock()
+	devs := make([]string, len(c.wans))
+	seqs := make([]uint16, len(c.wans))
+	for i, w := range c.wans {
+		devs[i] = c.prepare(w)
+		c.seq++
+		seqs[i] = c.seq
+	}
+	c.mu.Unlock()
+
+	// Ping all WANs concurrently and without holding the lock, so a WAN that
+	// times out neither delays the other WAN's probe nor blocks the route
+	// monitor's enforcement.
+	results := make([]pingResult, len(devs))
+	var wg sync.WaitGroup
+	for i, dev := range devs {
+		if dev == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rtt, err := c.pinger.Once(dev, c.cfg.PingTarget, seqs[i], pingTimeout)
+			results[i] = pingResult{rtt: rtt, err: err}
+		}()
+	}
+	wg.Wait()
 	now := time.Now()
 
 	c.mu.Lock()
-	c.seq++
-	for _, w := range c.wans {
-		if sampled, ok := c.probe(w); sampled {
-			c.machine.Observe(w.name, ok, now)
-		} else {
+	for i, w := range c.wans {
+		if devs[i] == "" {
 			c.machine.MarkDown(w.name)
+			continue
 		}
+		r := results[i]
+		switch {
+		case r.err == nil:
+			w.rttms = r.rtt.Milliseconds()
+			w.pingErr = ""
+		case errors.Is(r.err, ping.ErrTimeout):
+			// An ordinary miss; the health window accounts for it.
+		case r.err.Error() != w.pingErr:
+			log.Printf("interface %s (%s): probe failed: %v", w.name, devs[i], r.err)
+			w.pingErr = r.err.Error()
+		}
+		c.machine.Observe(w.name, r.err == nil, now)
 	}
-	selected, changed := c.machine.Decide(now)
 	prev := c.selected
+	selected, changed := c.machine.Decide(now)
+	initial := changed && prev == ""
+	if initial {
+		// The first selection since startup is only a switch if it moves
+		// traffic off the WAN the kernel is currently using (for example, after
+		// a restart during a failover). Otherwise routing does not change, and
+		// flushing conntrack would only break established flows.
+		prev = c.kernelPreferredLocked()
+		changed = prev != "" && prev != selected
+	}
 	c.selected = selected
 	if changed {
 		c.lastSwitch = now
@@ -214,6 +284,8 @@ func (c *controller) tick(ctx context.Context) {
 
 	if changed {
 		c.onSwitch(ctx, prev, selected)
+	} else if initial {
+		log.Printf("selected %q, already in effect", selected)
 	}
 	c.writeStatus()
 }
@@ -244,10 +316,6 @@ func (c *controller) onSwitch(ctx context.Context, prev, selected string) {
 
 func switchMessage(prev, selected string) (subject, body string) {
 	ts := time.Now().Format(time.RFC1123)
-	if prev == "" {
-		return "WAN selected: " + selected,
-			"simplewan selected upstream " + selected + " at " + ts + "."
-	}
 	return "WAN failover: " + prev + " -> " + selected,
 		"simplewan switched upstream from " + prev + " to " + selected +
 			" at " + ts + " (previous upstream unhealthy, or a more-preferred one recovered)."

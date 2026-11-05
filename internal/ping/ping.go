@@ -16,7 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Pinger sends echo requests over one device using a raw ICMP socket.
+// Pinger sends echo requests using raw ICMP sockets. It is safe for concurrent
+// use: each call to Once opens its own socket. Concurrent probes must use
+// distinct sequence numbers, because a socket can briefly receive replies
+// meant for another device before SO_BINDTODEVICE takes effect.
 // It requires CAP_NET_RAW (the daemon runs as root).
 type Pinger struct {
 	id uint16
@@ -61,8 +64,8 @@ func (p *Pinger) echoRequest(seq uint16) []byte {
 	return pkt
 }
 
-// errTimeout is returned when no matching reply arrives before the deadline.
-var errTimeout = errors.New("ping timeout")
+// ErrTimeout is returned when no matching reply arrives before the deadline.
+var ErrTimeout = errors.New("ping timeout")
 
 // Once sends a single echo to target via device dev and waits up to timeout
 // for the matching reply, returning the round-trip time.
@@ -99,7 +102,7 @@ func (p *Pinger) Once(dev, target string, seq uint16, timeout time.Duration) (ti
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return 0, errTimeout
+			return 0, ErrTimeout
 		}
 		tv := unix.NsecToTimeval(remaining.Nanoseconds())
 		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {

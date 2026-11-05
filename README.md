@@ -181,9 +181,9 @@ need `--allow-untrusted`:
 ```
 cd /tmp
 apk update
-wget https://filippo-agent.github.io/simplewan/25.12/simplewan-0.2.2-r1.apk
-wget https://filippo-agent.github.io/simplewan/25.12/luci-app-simplewan-0.2.2-r1.apk
-apk add --allow-untrusted ./simplewan-0.2.2-r1.apk ./luci-app-simplewan-0.2.2-r1.apk
+wget https://filippo-agent.github.io/simplewan/25.12/simplewan-0.2.3-r1.apk
+wget https://filippo-agent.github.io/simplewan/25.12/luci-app-simplewan-0.2.3-r1.apk
+apk add --allow-untrusted ./simplewan-0.2.3-r1.apk ./luci-app-simplewan-0.2.3-r1.apk
 ```
 
 On 24.10, opkg only verifies *feed indexes*, not individual packages
@@ -192,9 +192,9 @@ installed by path:
 ```
 cd /tmp
 opkg update
-wget https://filippo-agent.github.io/simplewan/24.10/simplewan_0.2.2-r1_arm_cortex-a9_vfpv3-d16.ipk
-wget https://filippo-agent.github.io/simplewan/24.10/luci-app-simplewan_0.2.2-r1_all.ipk
-opkg install ./simplewan_0.2.2-r1_arm_cortex-a9_vfpv3-d16.ipk ./luci-app-simplewan_0.2.2-r1_all.ipk
+wget https://filippo-agent.github.io/simplewan/24.10/simplewan_0.2.3-r1_arm_cortex-a9_vfpv3-d16.ipk
+wget https://filippo-agent.github.io/simplewan/24.10/luci-app-simplewan_0.2.3-r1_all.ipk
+opkg install ./simplewan_0.2.3-r1_arm_cortex-a9_vfpv3-d16.ipk ./luci-app-simplewan_0.2.3-r1_all.ipk
 ```
 
 ### Surviving firmware upgrades

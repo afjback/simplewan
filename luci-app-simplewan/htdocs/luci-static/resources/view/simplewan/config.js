@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require form';
+'require tools.widgets as widgets';
 
 return view.extend({
 	render: function() {
@@ -16,17 +17,23 @@ return view.extend({
 		o = s.option(form.Flag, 'enabled', _('Enabled'));
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'primary', _('Primary interface'),
+		o = s.option(widgets.NetworkSelect, 'primary', _('Primary interface'),
 			_('Preferred while healthy. Set its metric lower than the backup in the Network config.'));
-		o.datatype = 'string';
+		o.nocreate = true;
 
-		o = s.option(form.Value, 'backup', _('Backup interface'),
+		o = s.option(widgets.NetworkSelect, 'backup', _('Backup interface'),
 			_('Used when the primary is unhealthy.'));
-		o.datatype = 'string';
+		o.nocreate = true;
+		o.validate = function(section_id, value) {
+			const primary = this.section.formvalue(section_id, 'primary');
+			if (value && value == primary)
+				return _('The backup interface must differ from the primary.');
+			return true;
+		};
 
 		o = s.option(form.Value, 'ping_target', _('Ping target'),
 			_('Single IPv4 address pinged out of each WAN.'));
-		o.datatype = 'ip4addr';
+		o.datatype = 'ip4addr("nomask")';
 
 		o = s.option(form.Value, 'recovery_time', _('Recovery hold (s)'),
 			_('How long the primary must stay healthy before switching back to it after a failover. Detection cadence and loss thresholds are fixed in the daemon.'));
