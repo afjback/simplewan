@@ -32,8 +32,12 @@ jobs:
           ls sdk
           
       - name: Copy package into SDK
-        run: cp -r package/simplewan sdk/package/
-
+        #run: cp -r package/simplewan sdk/package/
+        run: |
+          cp -r openwrt/simplewan sdk/package/simplewan
+          cp -r luci-app-simplewan sdk/package/luci-app-simplewan
+          ls sdk/package/simplewan sdk/package/luci-app-simplewan
+          
       - name: Prepare feeds
         run: |
           cd sdk
@@ -44,8 +48,9 @@ jobs:
       - name: Build
         run: |
           cd sdk
-          make package/simplewan/compile -j$(nproc) V=s
-
+          #make package/simplewan/compile -j$(nproc) V=s
+          make package/simplewan/compile package/luci-app-simplewan/compile -j$(nproc) V=s
+          
       - name: Collect ipk files
         run: |
           mkdir -p out
