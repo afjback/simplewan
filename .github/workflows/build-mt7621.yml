@@ -23,9 +23,13 @@ jobs:
           #wget https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/openwrt-sdk-24.10.2-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.xz
           #tar xf openwrt-sdk-*.tar.xz
           #mv openwrt-sdk-* sdk
+          #wget https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/openwrt-sdk-24.10.2-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+          #tar --zstd -xf openwrt-sdk-*.tar.zst
+          #mv openwrt-sdk-* sdk
           wget https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/openwrt-sdk-24.10.2-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
-          tar --zstd -xf openwrt-sdk-*.tar.zst
-          mv openwrt-sdk-* sdk
+          mkdir sdk
+          tar --zstd -xf openwrt-sdk-24.10.2-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst --strip-components=1 -C sdk
+          ls sdk
           
       - name: Copy package into SDK
         run: cp -r package/simplewan sdk/package/
